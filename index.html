@@ -2109,13 +2109,58 @@
             </form>
 
             <div class="p-4 rounded-2xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto">
-              <div class="text-slate-400 mb-1">-- SQL Schema untuk membuat tabel di Supabase SQL Editor:</div>
-              <pre>create table if not exists public."G7KAIH_store" (
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="text-slate-400">-- Skrip SQL lengkap untuk dijalankan di Supabase SQL Editor:</span>
+                <button type="button" onclick="copySupabaseSQL()" class="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-sans font-bold text-[11px] shrink-0">
+                  <i class="fas fa-copy mr-1"></i> Salin SQL
+                </button>
+              </div>
+              <pre id="supabase-sql-script">-- 1. Buat tabel utama G7KAIH_store
+create table if not exists public."G7KAIH_store" (
   id text primary key,
   data jsonb not null default '{}'::jsonb,
-  updated_at timestamptz default now()
+  updated_at timestamptz not null default now()
 );
-alter publication supabase_realtime add table public."G7KAIH_store";</pre>
+
+-- 2. Aktifkan Row Level Security (RLS) & kebijakan akses untuk Anon Key aplikasi
+alter table public."G7KAIH_store" enable row level security;
+
+drop policy if exists "Allow public read G7KAIH_store" on public."G7KAIH_store";
+create policy "Allow public read G7KAIH_store"
+on public."G7KAIH_store"
+for select
+to anon, authenticated
+using (true);
+
+drop policy if exists "Allow public insert G7KAIH_store" on public."G7KAIH_store";
+create policy "Allow public insert G7KAIH_store"
+on public."G7KAIH_store"
+for insert
+to anon, authenticated
+with check (true);
+
+drop policy if exists "Allow public update G7KAIH_store" on public."G7KAIH_store";
+create policy "Allow public update G7KAIH_store"
+on public."G7KAIH_store"
+for update
+to anon, authenticated
+using (true)
+with check (true);
+
+-- 3. Aktifkan publikasi Realtime agar sinkronisasi antar-HP & laptop berjalan instan
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'G7KAIH_store'
+  ) then
+    alter publication supabase_realtime add table public."G7KAIH_store";
+  end if;
+end
+$$;</pre>
             </div>
           </div>
         `;
@@ -2406,6 +2451,23 @@ alter publication supabase_realtime add table public."G7KAIH_store";</pre>
       const shareUrl = `${baseUrl}?sb_url=${encodeURIComponent(cfg.url)}&sb_key=${encodeURIComponent(cfg.key)}`;
       navigator.clipboard.writeText(shareUrl).then(() => {
         showToast('Link Otomatis Terhubung berhasil disalin ke clipboard!', 'success');
+      });
+    }
+
+    function copySupabaseSQL() {
+      const sqlEl = document.getElementById('supabase-sql-script');
+      if (!sqlEl) return;
+      const text = sqlEl.innerText;
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('Skrip SQL Supabase berhasil disalin!', 'success');
+      }).catch(() => {
+        const temp = document.createElement('textarea');
+        temp.value = text;
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand('copy');
+        document.body.removeChild(temp);
+        showToast('Skrip SQL Supabase berhasil disalin!', 'success');
       });
     }
 
