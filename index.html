@@ -413,9 +413,7 @@
         { id: 's2', nisn: '0123456790', name: 'Nabila Putri Rahmawati', kelas: '7A', gender: 'P', password: '123', parentPassword: '123' },
         { id: 's3', nisn: '0123456791', name: 'Dimas Arya Nugroho', kelas: '7B', gender: 'L', password: '123', parentPassword: '123' }
       ],
-      journals: {
-        // Format: "nisn_YYYY-MM-DD": { habits: { bangun_pagi: { data, score, predikat, comment, timestamp } }, parentNotes: [], reflection: '' }
-      }
+      journals: {}
     };
 
     let appData = JSON.parse(JSON.stringify(defaultData));
@@ -426,7 +424,7 @@
     let selectedJournalDate = getTodayStr();
     let activeStudentHabitTab = 'bangun_pagi';
     let activeAdminTab = 'identitas';
-    let activeGuruTab = 'monitoring';
+    let showSupabaseSqlBox = false;
     let inspectedStudentNisn = null;
     let chartInstances = {};
 
@@ -512,6 +510,13 @@
         document.getElementById('confirm-ok-btn').onclick = () => cleanup(true);
         document.getElementById('confirm-cancel-btn').onclick = () => cleanup(false);
       });
+    }
+
+    function isUserTypingInInput() {
+      const active = document.activeElement;
+      if (!active) return false;
+      const tag = active.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     }
 
     /**
@@ -611,12 +616,42 @@
       }
     }
 
+    function applyCloudPayload(remoteData) {
+      if (!remoteData || typeof remoteData !== 'object') return;
+      appData = {
+        ...defaultData,
+        ...remoteData,
+        school: { ...defaultData.school, ...(remoteData.school || {}) },
+        admin: { ...defaultData.admin, ...(remoteData.admin || {}) },
+        teachers: Array.isArray(remoteData.teachers) ? remoteData.teachers : appData.teachers,
+        students: Array.isArray(remoteData.students) ? remoteData.students : appData.students,
+        journals: remoteData.journals || appData.journals
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+      updateSchoolBrandingUI();
+
+      // Jaga agar sesi login aktif tidak pernah terputus saat data diperbarui dari cloud
+      if (currentUser) {
+        if (currentUser.role === 'siswa' || currentUser.role === 'ortu') {
+          const freshStudent = appData.students.find(s => s.nisn === currentUser.user.nisn);
+          if (freshStudent) currentUser.user = freshStudent;
+        } else if (currentUser.role === 'guru') {
+          const freshTeacher = appData.teachers.find(t => t.id === currentUser.user.id || t.nip === currentUser.user.nip);
+          if (freshTeacher) currentUser.user = freshTeacher;
+        }
+      }
+    }
+
     async function initSupabase(url, key, autoPull = true) {
       if (!url || !key) return false;
+      if (!window.supabase || typeof window.supabase.createClient !== 'function') {
+        showToast('SDK Supabase belum termuat. Periksa koneksi internet.', 'error');
+        return false;
+      }
+
       try {
         supabaseClient = window.supabase.createClient(url, key);
-        
-        // Test connection by reading G7KAIH_store
+
         const { data, error } = await supabaseClient
           .from('G7KAIH_store')
           .select('id, data, updated_at')
@@ -632,24 +667,18 @@
         updateSyncBadges(true, 'Cloud Real-Time Aktif');
 
         if (autoPull && data && data.data) {
-          appData = {
-            ...defaultData,
-            ...data.data,
-            school: { ...defaultData.school, ...(data.data.school || {}) },
-            admin: { ...defaultData.admin, ...(data.data.admin || {}) }
-          };
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
-          updateSchoolBrandingUI();
-          if (currentUser) renderCurrentWorkspace();
+          applyCloudPayload(data.data);
+          if (currentUser && !isUserTypingInInput() && activeAdminTab !== 'cloud') {
+            renderCurrentWorkspace();
+          }
         } else if (!data) {
-          // Initialize row in cloud if empty
           await pushDataToSupabase(true);
         }
 
-        // Subscribe to Real-time changes across devices
         if (realtimeChannel) {
           supabaseClient.removeChannel(realtimeChannel);
         }
+
         realtimeChannel = supabaseClient
           .channel('g7kaih-realtime')
           .on(
@@ -657,15 +686,8 @@
             { event: '*', schema: 'public', table: 'G7KAIH_store', filter: `id=eq.${CLOUD_ROW_ID}` },
             (payload) => {
               if (payload.new && payload.new.data) {
-                appData = {
-                  ...defaultData,
-                  ...payload.new.data,
-                  school: { ...defaultData.school, ...(payload.new.data.school || {}) },
-                  admin: { ...defaultData.admin, ...(payload.new.data.admin || {}) }
-                };
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
-                updateSchoolBrandingUI();
-                if (currentUser) {
+                applyCloudPayload(payload.new.data);
+                if (currentUser && !isUserTypingInInput() && activeAdminTab !== 'cloud') {
                   renderCurrentWorkspace();
                 }
               }
@@ -719,15 +741,8 @@
 
         if (error) throw error;
         if (data && data.data) {
-          appData = {
-            ...defaultData,
-            ...data.data,
-            school: { ...defaultData.school, ...(data.data.school || {}) },
-            admin: { ...defaultData.admin, ...(data.data.admin || {}) }
-          };
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
-          updateSchoolBrandingUI();
-          if (currentUser) renderCurrentWorkspace();
+          applyCloudPayload(data.data);
+          if (currentUser && !isUserTypingInInput() && activeAdminTab !== 'cloud') renderCurrentWorkspace();
           if (!silent) showToast('Data terbaru berhasil ditarik dari Cloud!', 'success');
           return true;
         } else {
@@ -750,7 +765,6 @@
       document.getElementById('login-role').value = role;
       document.getElementById('login-error-box').classList.add('hidden');
       
-      // Reset tab styles
       document.querySelectorAll('.role-tab').forEach(btn => {
         btn.className = 'role-tab py-2 px-1 rounded-xl text-xs font-semibold transition flex flex-col items-center gap-1 text-slate-600 hover:text-slate-900';
       });
@@ -845,7 +859,6 @@
         currentUser = { role: 'admin', user: { name: 'Administrator Sekolah' } };
       }
 
-      // Switch view
       document.getElementById('view-login').classList.add('hidden');
       document.getElementById('view-app').classList.remove('hidden');
       document.getElementById('login-password').value = '';
@@ -1013,7 +1026,6 @@
       });
 
       dates.sort();
-      // Calculate streak
       let maxStreak = 0;
       let currentStreak = 0;
       let prevDate = null;
@@ -1100,7 +1112,7 @@
           </div>
         </div>
 
-        <!-- Main Grid: Left (Jurnal 7 Kebiasaan) & Right (Kalender, Lencana, Refleksi & Sertifikat) -->
+        <!-- Main Grid -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
           
           <!-- LEFT COLUMN: Pengisian Bertahap 7 Kebiasaan -->
@@ -1118,12 +1130,10 @@
                 </div>
               </div>
 
-              <!-- Progress Bar -->
               <div class="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden my-4">
                 <div class="bg-emerald-500 h-full transition-all duration-500" style="width: ${(completedCount / 7) * 100}%"></div>
               </div>
 
-              <!-- Step-by-step Habit Selector Pills -->
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-6">
                 ${HABITS.map(h => {
                   const isDone = !!dayRecord.habits[h.id];
@@ -1143,7 +1153,6 @@
                 }).join('')}
               </div>
 
-              <!-- Active Habit Form or Locked/Completed Card -->
               <div class="rounded-2xl border p-5 ${activeHabit.bgClass}">
                 <div class="flex items-center justify-between mb-4">
                   <div class="flex items-center gap-3">
@@ -1159,7 +1168,6 @@
                 </div>
 
                 ${existingHabitEntry ? `
-                  <!-- Prevention of duplicate entry on the same date -->
                   <div class="bg-white rounded-xl p-4 text-slate-800 shadow-sm space-y-3">
                     <div class="flex items-center justify-between border-b border-slate-100 pb-2">
                       <span class="text-xs font-bold text-slate-500">Status Evaluasi Otomatis:</span>
@@ -1236,10 +1244,8 @@
             </div>
           </div>
 
-          <!-- RIGHT COLUMN: Kalender Riwayat, Lencana, Refleksi Mingguan & Sertifikat -->
+          <!-- RIGHT COLUMN -->
           <div class="lg:col-span-5 space-y-6">
-            
-            <!-- Kalender Riwayat Pengisian -->
             <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-6">
               <div class="flex items-center justify-between mb-4">
                 <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
@@ -1255,7 +1261,6 @@
               </div>
             </div>
 
-            <!-- 8 Lencana (Badges) -->
             <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-6">
               <div class="flex items-center justify-between mb-4">
                 <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
@@ -1278,7 +1283,6 @@
               </div>
             </div>
 
-            <!-- Refleksi Mingguan & Sertifikat Digital -->
             <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
               <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
                 <i class="fas fa-pen-nib text-indigo-600"></i> Refleksi Mingguan & Sertifikat
@@ -1296,7 +1300,6 @@
                 </div>
               </form>
             </div>
-
           </div>
         </div>
       `;
@@ -1306,7 +1309,7 @@
       const now = new Date();
       const year = now.getFullYear();
       const month = now.getMonth();
-      const firstDay = new Date(year, month, 1).getDay(); // 0 = Sun
+      const firstDay = new Date(year, month, 1).getDay();
       const daysInMonth = new Date(year, month + 1, 0).getDate();
 
       const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
@@ -1360,7 +1363,6 @@
         appData.journals[journalKey] = { habits: {}, parentNotes: [], reflection: '' };
       }
 
-      // Guard anti-duplicate
       if (appData.journals[journalKey].habits[habitId]) {
         showToast('Kebiasaan ini sudah diisi pada tanggal tersebut!', 'warning');
         renderStudentDashboard();
@@ -1381,7 +1383,6 @@
       await saveAppData(true);
       showToast(`Tersimpan! Predikat: ${evaluation.predikat} (+${evaluation.score} Poin)`, 'success');
 
-      // Auto move to next uncompleted habit
       const nextHabit = HABITS.find(h => !appData.journals[journalKey].habits[h.id]);
       if (nextHabit) {
         activeStudentHabitTab = nextHabit.id;
@@ -1433,7 +1434,6 @@
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <!-- Jurnal Harian Anak -->
           <div class="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-6 shadow-sm">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 mb-4">
               <h3 class="text-base font-extrabold text-slate-900">Catatan Kebiasaan Harian Anak</h3>
@@ -1470,7 +1470,6 @@
             </div>
           </div>
 
-          <!-- Kirim Apresiasi Orang Tua -->
           <div class="lg:col-span-5 space-y-6">
             <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm">
               <h3 class="text-base font-extrabold text-slate-900 mb-2 flex items-center gap-2">
@@ -1560,12 +1559,11 @@
           </div>
         </div>
 
-        <!-- Monitoring Table -->
         <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden mb-6">
           <div class="p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h3 class="text-base font-extrabold text-slate-900">Monitoring Jurnal Siswa Kelas ${escapeHtml(teacher.kelas)}</h3>
-              <p class="text-xs text-slate-500">Hanya menampilkan data murid pada kelas yang Anda ampu. Klik "Lihat Kebiasaan" untuk memeriksa rincian tiap murid.</p>
+              <p class="text-xs text-slate-500">Hanya menampilkan data murid pada kelas yang Anda ampu. Klik "Kebiasaan" untuk memeriksa rincian tiap murid.</p>
             </div>
             <div class="flex items-center gap-2">
               <label class="text-xs font-bold text-slate-600">Tanggal Pantau:</label>
@@ -1726,7 +1724,6 @@
 
       const container = document.getElementById('app-content');
       container.innerHTML = `
-        <!-- Summary Cards -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div class="text-xs font-bold text-slate-400 uppercase">Total Murid</div>
@@ -1748,7 +1745,6 @@
           </div>
         </div>
 
-        <!-- Admin Navigation Tabs -->
         <div class="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm mb-6">
           ${[
             { id: 'identitas', label: 'Identitas & Kop Surat', icon: 'fa-school' },
@@ -1765,7 +1761,6 @@
           `).join('')}
         </div>
 
-        <!-- Admin Tab Content -->
         <div id="admin-tab-body">
           ${renderAdminTabContent(uniqueClasses, sbCfg)}
         </div>
@@ -1827,7 +1822,6 @@
                 </div>
               </div>
 
-              <!-- Logo Uploads -->
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
                 <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
                   <div>
@@ -1852,7 +1846,6 @@
                 </div>
               </div>
 
-              <!-- Admin Credentials Update -->
               <div class="p-4 rounded-2xl border border-amber-200 bg-amber-50/50 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-xs font-bold text-amber-900 mb-1">Username Admin</label>
@@ -1877,7 +1870,6 @@
       if (activeAdminTab === 'siswa') {
         return `
           <div class="space-y-6">
-            <!-- Add Manual & Import Excel/CSV -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm">
                 <h3 class="text-base font-extrabold text-slate-900 mb-3">Tambah Murid Manual</h3>
@@ -1909,7 +1901,6 @@
                   <p id="student-import-status" class="text-[11px] text-slate-400">Belum ada file diimpor pada sesi ini.</p>
                 </div>
 
-                <!-- Delete by class -->
                 <div class="pt-4 border-t border-slate-100 flex items-center gap-2">
                   <select id="delete-class-select" class="flex-1 p-2.5 rounded-xl border border-slate-200 text-xs bg-slate-50">
                     <option value="">-- Hapus Siswa Per Kelas --</option>
@@ -1922,7 +1913,6 @@
               </div>
             </div>
 
-            <!-- Student List Table -->
             <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
               <div class="p-4 border-b border-slate-100 font-extrabold text-sm text-slate-800">Daftar Murid Terdaftar (${appData.students.length})</div>
               <div class="overflow-x-auto">
@@ -2052,7 +2042,6 @@
                 </div>
               </div>
 
-              <!-- Per Class Print Buttons -->
               <div class="flex flex-wrap gap-2 mb-6">
                 ${uniqueClasses.map(kls => `
                   <button onclick="openMonthlyClassReport('${escapeHtml(kls)}')" class="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold">
@@ -2061,7 +2050,6 @@
                 `).join('')}
               </div>
 
-              <!-- Chart -->
               <div class="h-64 w-full">
                 <canvas id="admin-habits-chart"></canvas>
               </div>
@@ -2105,17 +2093,21 @@
                 <button type="button" onclick="copyAutoConnectLink()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold shadow">
                   <i class="fas fa-link mr-1"></i> Salin Link Otomatis Terhubung
                 </button>
+                <button type="button" onclick="toggleSupabaseSqlBox()" class="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold">
+                  <i class="fas fa-code mr-1"></i> ${showSupabaseSqlBox ? 'Sembunyikan Skrip SQL' : 'Lihat Skrip SQL Supabase'}
+                </button>
               </div>
             </form>
 
-            <div class="p-4 rounded-2xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto">
-              <div class="flex items-center justify-between gap-2 mb-2">
-                <span class="text-slate-400">-- Skrip SQL lengkap untuk dijalankan di Supabase SQL Editor:</span>
-                <button type="button" onclick="copySupabaseSQL()" class="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-sans font-bold text-[11px] shrink-0">
-                  <i class="fas fa-copy mr-1"></i> Salin SQL
-                </button>
-              </div>
-              <pre id="supabase-sql-script">-- 1. Buat tabel utama G7KAIH_store
+            ${showSupabaseSqlBox ? `
+              <div class="p-4 rounded-2xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <span class="text-slate-400">-- Skrip SQL lengkap untuk dijalankan di Supabase SQL Editor:</span>
+                  <button type="button" onclick="copySupabaseSQL()" class="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-sans font-bold text-[11px] shrink-0">
+                    <i class="fas fa-copy mr-1"></i> Salin SQL
+                  </button>
+                </div>
+                <pre id="supabase-sql-script">-- 1. Buat tabel utama G7KAIH_store
 create table if not exists public."G7KAIH_store" (
   id text primary key,
   data jsonb not null default '{}'::jsonb,
@@ -2161,7 +2153,8 @@ begin
   end if;
 end
 $$;</pre>
-            </div>
+              </div>
+            ` : ''}
           </div>
         `;
       }
@@ -2226,7 +2219,6 @@ $$;</pre>
       if (!file) return;
       const reader = new FileReader();
       reader.onload = async (ev) => {
-        // Resize image via canvas to keep localStorage & Supabase JSONB fast
         const img = new Image();
         img.onload = async () => {
           const canvas = document.createElement('canvas');
@@ -2471,24 +2463,9 @@ $$;</pre>
       });
     }
 
-    function exportAllDataExcel() {
-      const rows = appData.students.map((s, idx) => {
-        const stats = getStudentStats(s.nisn);
-        return {
-          No: idx + 1,
-          NISN: s.nisn,
-          Nama_Siswa: s.name,
-          Kelas: s.kelas,
-          Total_Hari_Aktif: stats.activeDays,
-          Total_Kebiasaan_Tercatat: stats.totalEntries,
-          Total_Poin: stats.points,
-          Streak_Tertinggi: stats.maxStreak
-        };
-      });
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Rekap_G7KAIH');
-      XLSX.writeFile(wb, `Rekap_G7KAIH_${appData.school.name.replace(/\s+/g, '_')}.xlsx`);
+    function toggleSupabaseSqlBox() {
+      showSupabaseSqlBox = !showSupabaseSqlBox;
+      renderAdminDashboard();
     }
 
     /**
@@ -2592,7 +2569,6 @@ $$;</pre>
       const student = appData.students.find(s => s.nisn === nisn);
       if (!student) return;
 
-      // Last 30 days
       const days = [];
       for (let i = 29; i >= 0; i--) {
         const d = new Date();
@@ -2772,7 +2748,6 @@ $$;</pre>
       document.getElementById('login-year').textContent = new Date().getFullYear();
       loadLocalData();
 
-      // Auto-connect Supabase jika ada parameter URL (?sb_url=...&sb_key=...) atau tersimpan di browser
       const sbCfg = getSupabaseConfig();
       if (sbCfg && sbCfg.url && sbCfg.key) {
         await initSupabase(sbCfg.url, sbCfg.key, true);
